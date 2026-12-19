@@ -1,8 +1,8 @@
 // Real stock footage and photos for AI Scenes: Pexels (preferred) and Pixabay. Both are free with a personal key and their
 // licences allow use in monetised videos (no attribution needed). Keys are stored only in this browser (localStorage).
-// Requests go straight to the service; if the browser blocks that (CORS) they go through the small local helper in serve.ps1
-// (/proxy) when running locally, or a public CORS proxy as a last resort when hosted statically (e.g. GitHub Pages), where
-// there is no server to run that local helper.
+// Requests go straight to the service; if the browser blocks that (CORS, e.g. Pixabay never sends CORS headers) they go
+// through the small local helper in serve.ps1 (/proxy) when running locally, or our own Cloudflare Worker proxy (see
+// cloudflare-worker/) when hosted statically (e.g. GitHub Pages), where there is no server to run that local helper.
 import { h } from './util.js';
 
 const LS = { pexels: 'clipforge.pexelsKey', pixabay: 'clipforge.pixabayKey', googleAi: 'clipforge.googleAiKey' };
@@ -30,13 +30,9 @@ export function getGoogleAuth() {
 }
 export const isGoogleConnected = () => !!((_googleToken && Date.now() < _googleTokenExpiry) || getKey('googleAi'));
 
-// Public CORS proxies, tried in order, only when there is no local helper (e.g. static hosting like GitHub
-// Pages). These are third-party services we don't control, so more than one is listed in case one is down,
-// rate-limited, or starts requiring a key the way corsproxy.io now does.
-const PUBLIC_PROXIES = [
-  (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
-  (u) => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
-];
+// Our own CORS proxy (cloudflare-worker/), used only when there is no local helper (e.g. static hosting like
+// GitHub Pages). It only forwards to the same stock/media hosts the local helper allows.
+const WORKER_PROXY = 'https://clipforge-proxy.clipforge-arshan5-6426.workers.dev/?url=';
 
 async function net(url, auth, timeout = 30000) {
   const headers = auth ? { Authorization: auth } : {};
@@ -49,16 +45,7 @@ async function net(url, auth, timeout = 30000) {
     // Anything else is a real response from the target (success or a real API error) passed through as-is.
     if (r.status !== 404 && r.status < 500) return r;
   } catch (e) { /* no local helper running (e.g. static hosting like GitHub Pages) */ }
-  let last;
-  for (const build of PUBLIC_PROXIES) {
-    try {
-      const r = await fetch(build(url), { headers, signal: AbortSignal.timeout(timeout) });
-      if (r.ok) return r;
-      last = r;
-    } catch (e) { last = e; }
-  }
-  if (last instanceof Response) return last;
-  throw last || new Error('network unavailable');
+  return fetch(WORKER_PROXY + encodeURIComponent(url), { headers: auth ? { 'X-Auth': auth } : {}, signal: AbortSignal.timeout(timeout) });
 }
 
 async function json(url, auth, who) {
