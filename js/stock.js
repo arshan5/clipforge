@@ -1,6 +1,8 @@
 // Real stock footage and photos for AI Scenes: Pexels (preferred) and Pixabay. Both are free with a personal key and their
 // licences allow use in monetised videos (no attribution needed). Keys are stored only in this browser (localStorage).
-// Requests go straight to the service; if the browser blocks that (CORS) they go through the small local helper in serve.ps1 (/proxy).
+// Requests go straight to the service; if the browser blocks that (CORS) they go through the small local helper in serve.ps1
+// (/proxy) when running locally, or a public CORS proxy as a last resort when hosted statically (e.g. GitHub Pages), where
+// there is no server to run that local helper.
 import { h } from './util.js';
 
 const LS = { pexels: 'clipforge.pexelsKey', pixabay: 'clipforge.pixabayKey', googleAi: 'clipforge.googleAiKey' };
@@ -28,12 +30,35 @@ export function getGoogleAuth() {
 }
 export const isGoogleConnected = () => !!((_googleToken && Date.now() < _googleTokenExpiry) || getKey('googleAi'));
 
+// Public CORS proxies, tried in order, only when there is no local helper (e.g. static hosting like GitHub
+// Pages). These are third-party services we don't control, so more than one is listed in case one is down,
+// rate-limited, or starts requiring a key the way corsproxy.io now does.
+const PUBLIC_PROXIES = [
+  (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+  (u) => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
+];
+
 async function net(url, auth, timeout = 30000) {
   const headers = auth ? { Authorization: auth } : {};
   try {
     return await fetch(url, { headers, signal: AbortSignal.timeout(timeout) });
-  } catch (e) { /* blocked by the browser or offline: try the local helper */ }
-  return fetch('/proxy?url=' + encodeURIComponent(url), { headers: auth ? { 'X-Auth': auth } : {}, signal: AbortSignal.timeout(timeout) });
+  } catch (e) { /* blocked by the browser (CORS) or offline: try a proxy */ }
+  try {
+    const r = await fetch('/proxy?url=' + encodeURIComponent(url), { headers: auth ? { 'X-Auth': auth } : {}, signal: AbortSignal.timeout(timeout) });
+    // 404 = no such route (static hosting, e.g. GitHub Pages); 5xx = the helper itself couldn't reach the target.
+    // Anything else is a real response from the target (success or a real API error) passed through as-is.
+    if (r.status !== 404 && r.status < 500) return r;
+  } catch (e) { /* no local helper running (e.g. static hosting like GitHub Pages) */ }
+  let last;
+  for (const build of PUBLIC_PROXIES) {
+    try {
+      const r = await fetch(build(url), { headers, signal: AbortSignal.timeout(timeout) });
+      if (r.ok) return r;
+      last = r;
+    } catch (e) { last = e; }
+  }
+  if (last instanceof Response) return last;
+  throw last || new Error('network unavailable');
 }
 
 async function json(url, auth, who) {
@@ -151,7 +176,8 @@ export async function generateGoogleAiImage(prompt) {
 export async function searchWikimedia(q) {
   return cached('w|' + q, async () => {
     const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=12&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
-    const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    let r;
+    try { r = await net(url, '', 15000); } catch (e) { return []; }
     if (!r.ok) return [];
     const j = await r.json();
     const pages = Object.values((j.query && j.query.pages) || {});
