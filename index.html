@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ClipForge by Arshan — Video editor with auto captions</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Caveat:wght@500;700&family=Cinzel:wght@600;700&family=Oswald:wght@500;700&family=Special+Elite&family=Bangers&family=Permanent+Marker&family=Playfair+Display:ital,wght@0,400;0,700;1,400;1,700&family=Bebas+Neue&family=Inter:wght@400;500;600;700&family=Montserrat:wght@400;600;700;800&family=Poppins:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f0552b'/%3E%3Cpath d='M11 9l12 7-12 7z' fill='white'/%3E%3C/svg%3E">
+</head>
+<body>
+  <div id="app">
+    <header id="header"></header>
+    <div id="main">
+      <nav id="tabs"></nav>
+      <aside id="panel"></aside>
+      <section id="stage"></section>
+      <aside id="inspector"></aside>
+    </div>
+    <section id="timeline"></section>
+  </div>
+  <div id="drop-hint">Drop video, audio or images to import</div>
+  <div id="modal-root"></div>
+  <div id="toast-root"></div>
+  <input type="file" id="file-input" multiple hidden>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
