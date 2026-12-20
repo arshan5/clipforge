@@ -394,7 +394,10 @@ class Engine {
       for (const hwAccel of ['prefer-hardware', 'no-preference']) {
         let vCodec = null;
         for (const c of ['avc1.640032', 'avc1.64002a', 'avc1.4d0032', 'avc1.42001f']) {
-          const s = await VideoEncoder.isConfigSupported({ codec: c, width: w, height: h, bitrate: 8e6, framerate: fps, hardwareAcceleration: hwAccel });
+          // avc: { format: 'avc' } is required here: without it some encoders (notably several hardware ones)
+          // default to the Annex B bitstream and never hand back a decoderConfig/description the muxer needs,
+          // which is what produced the "decoderConfig is null" export crash.
+          const s = await VideoEncoder.isConfigSupported({ codec: c, width: w, height: h, bitrate: 8e6, framerate: fps, hardwareAcceleration: hwAccel, avc: { format: 'avc' } });
           if (s.supported) { vCodec = c; break; }
         }
         if (!vCodec) { if (hwAccel === 'no-preference') return await this.exportRealtime({ shortEdge, fps, mbps, onProgress, signal }); continue; }
@@ -412,11 +415,27 @@ class Engine {
           ...(mixed && aCodec ? { audio: { codec: aMux, numberOfChannels: 2, sampleRate: sr } } : {}),
           fastStart: writable ? false : 'in-memory',
         });
-        let encError = null;
-        const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: (e) => { encError = e; } });
+        let encError = null, firstChunk = true;
+        const venc = new VideoEncoder({
+          output: (c, m) => {
+            // only the very first chunk is required to carry decoderConfig/description; later keyframes
+            // legitimately omit it since it hasn't changed. Some encoders hand back no usable decoderConfig even
+            // on that first chunk despite accepting avc:{format:'avc'} — catching that here (instead of letting
+            // the muxer crash on it) is what makes the retry below reliable.
+            if (firstChunk) {
+              firstChunk = false;
+              if (!(m && m.decoderConfig && m.decoderConfig.description)) {
+                if (!encError) encError = new Error('This encoder did not provide valid codec info for the video file.');
+                return;
+              }
+            }
+            muxer.addVideoChunk(c, m);
+          },
+          error: (e) => { encError = e; },
+        });
 
         try {
-          venc.configure({ codec: vCodec, width: w, height: h, bitrate, framerate: fps, hardwareAcceleration: hwAccel, latencyMode: 'realtime' });
+          venc.configure({ codec: vCodec, width: w, height: h, bitrate, framerate: fps, hardwareAcceleration: hwAccel, latencyMode: 'realtime', avc: { format: 'avc' } });
 
           if (mixed && aCodec) {
             const aenc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: (e) => { encError = e; } });
