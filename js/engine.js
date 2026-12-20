@@ -364,28 +364,10 @@ class Engine {
     const dur = this.duration;
     if (dur <= 0) throw new Error('The timeline is empty.');
     const { Muxer, ArrayBufferTarget, StreamTarget } = await import('https://cdn.jsdelivr.net/npm/mp4-muxer@5/+esm');
-    let writable = null, writeChain = Promise.resolve(), writeErr = null;
-    if (fileHandle) writable = await fileHandle.createWritable();
-    // the muxer hands us (bytes, position) pieces; write them in order, in big chunks, straight to the file
-    const fileTarget = () => new StreamTarget({
-      onData: (data, position) => { writeChain = writeChain.then(() => writable.write({ type: 'write', data, position })).catch((e) => { writeErr = e; }); },
-      chunked: true, chunkSize: 8 * 1024 * 1024,
-    });
     const bitrate = Math.round((mbps > 0 ? mbps : shortEdge >= 1080 ? 9 : 5) * 1e6);
     const { w, h } = canvasSize(state.project.ratio, shortEdge);
     const sr = 48000;
 
-    // pick codecs this browser can actually encode, preferring the GPU encoder (far faster than software x264,
-    // especially for long videos); fall back to no hardware preference if this computer/browser has none.
-    let vCodec = null, hwAccel = 'prefer-hardware';
-    for (const accel of ['prefer-hardware', 'no-preference']) {
-      for (const c of ['avc1.640032', 'avc1.64002a', 'avc1.4d0032', 'avc1.42001f']) {
-        const s = await VideoEncoder.isConfigSupported({ codec: c, width: w, height: h, bitrate: 8e6, framerate: fps, hardwareAcceleration: accel });
-        if (s.supported) { vCodec = c; hwAccel = accel; break; }
-      }
-      if (vCodec) break;
-    }
-    if (!vCodec) { if (writable) await writable.abort().catch(() => {}); return this.exportRealtime({ shortEdge, fps, mbps, onProgress, signal }); }
     let aCodec = null, aMux = 'aac';
     if ((await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: 2, bitrate: 192000 })).supported) aCodec = 'mp4a.40.2';
     else if ((await AudioEncoder.isConfigSupported({ codec: 'opus', sampleRate: sr, numberOfChannels: 2, bitrate: 160000 })).supported) { aCodec = 'opus'; aMux = 'opus'; }
@@ -393,35 +375,7 @@ class Engine {
     onProgress && onProgress(0, 'Mixing audio…');
     const mixed = aCodec ? await this.mixAudio(dur, sr) : null;
 
-    const muxer = new Muxer({
-      target: writable ? fileTarget() : new ArrayBufferTarget(),
-      video: { codec: 'avc', width: w, height: h },
-      ...(mixed && aCodec ? { audio: { codec: aMux, numberOfChannels: 2, sampleRate: sr } } : {}),
-      fastStart: writable ? false : 'in-memory',
-    });
-    let encError = null;
-    const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: (e) => { encError = e; } });
-    venc.configure({ codec: vCodec, width: w, height: h, bitrate, framerate: fps, hardwareAcceleration: hwAccel, latencyMode: 'realtime' });
-
-    if (mixed && aCodec) {
-      const aenc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: (e) => { encError = e; } });
-      aenc.configure({ codec: aCodec, sampleRate: sr, numberOfChannels: 2, bitrate: 192000 });
-      const L = mixed.getChannelData(0), R = mixed.getChannelData(mixed.numberOfChannels > 1 ? 1 : 0);
-      const step = 4800;
-      for (let i = 0; i < L.length; i += step) {
-        const n = Math.min(step, L.length - i);
-        const data = new Float32Array(n * 2);
-        data.set(L.subarray(i, i + n), 0);
-        data.set(R.subarray(i, i + n), n);
-        const ad = new AudioData({ format: 'f32-planar', sampleRate: sr, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round((i / sr) * 1e6), data });
-        aenc.encode(ad);
-        ad.close();
-      }
-      await aenc.flush();
-      aenc.close();
-    }
-
-    // render frames
+    // render frames to a canvas once; only the video encoder/muxer below are recreated if a retry is needed
     this.pause();
     this.offline = true;
     const canvas = document.createElement('canvas');
@@ -431,66 +385,127 @@ class Engine {
     let lastYield = performance.now();
     const fast = new Map(); // media id -> FastVideo | null (fast WebCodecs decoder, null = use the slow path)
     const once = (el, ev) => new Promise((res) => { const f = () => { el.removeEventListener(ev, f); res(); }; el.addEventListener(ev, f); setTimeout(f, 4000); });
+
     try {
-      for (let i = 0; i < total; i++) {
-        if (signal && signal.aborted) break;
-        if (encError) throw encError;
-        if (writeErr) throw writeErr;
-        const t = Math.min(i / fps, dur - 0.0005);
-        this.time = t;
-        const vc = activeClip('video', t);
-        const m = vc && state.media[vc.mediaId];
-        this.xSrc = null;
-        if (m && m.kind === 'video') {
-          let fv = fast.get(m.id);
-          if (fv === undefined) { fv = await FastVideo.create(m.blob); fast.set(m.id, fv); }
-          const target = vc.inPoint + (t - vc.start);
-          let fr = null;
-          if (fv) { try { fr = await fv.frameAt(target); } catch (e) { console.warn('fast decode failed, using slow path:', e); fv.close(); fv = null; fast.set(m.id, null); } }
-          if (fv && fr) {
-            this.xSrc = { id: vc.id, img: fv.drawable(fr), w: fv.width, h: fv.height };
-          } else {
-            // slow path: seek a <video> element for every frame
-            const el = this.video;
-            if (el.dataset.src !== m.url) { el.dataset.src = m.url; el.src = m.url; await once(el, 'loadeddata'); }
-            if (Math.abs(el.currentTime - target) > 0.0005 || el.readyState < 2) {
-              const p = once(el, 'seeked');
-              el.currentTime = target;
-              await p;
+      // pick codecs this browser can actually encode, preferring the GPU encoder (far faster than software x264,
+      // especially for long videos). Some hardware encoders/drivers produce chunks the muxer can't use (missing
+      // codec metadata) even though isConfigSupported said yes; if that happens, fall back to software and redo
+      // this export once rather than failing it outright.
+      for (const hwAccel of ['prefer-hardware', 'no-preference']) {
+        let vCodec = null;
+        for (const c of ['avc1.640032', 'avc1.64002a', 'avc1.4d0032', 'avc1.42001f']) {
+          const s = await VideoEncoder.isConfigSupported({ codec: c, width: w, height: h, bitrate: 8e6, framerate: fps, hardwareAcceleration: hwAccel });
+          if (s.supported) { vCodec = c; break; }
+        }
+        if (!vCodec) { if (hwAccel === 'no-preference') return await this.exportRealtime({ shortEdge, fps, mbps, onProgress, signal }); continue; }
+
+        let writable = null, writeChain = Promise.resolve(), writeErr = null;
+        if (fileHandle) writable = await fileHandle.createWritable();
+        // the muxer hands us (bytes, position) pieces; write them in order, in big chunks, straight to the file
+        const fileTarget = () => new StreamTarget({
+          onData: (data, position) => { writeChain = writeChain.then(() => writable.write({ type: 'write', data, position })).catch((e) => { writeErr = e; }); },
+          chunked: true, chunkSize: 8 * 1024 * 1024,
+        });
+        const muxer = new Muxer({
+          target: writable ? fileTarget() : new ArrayBufferTarget(),
+          video: { codec: 'avc', width: w, height: h },
+          ...(mixed && aCodec ? { audio: { codec: aMux, numberOfChannels: 2, sampleRate: sr } } : {}),
+          fastStart: writable ? false : 'in-memory',
+        });
+        let encError = null;
+        const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: (e) => { encError = e; } });
+
+        try {
+          venc.configure({ codec: vCodec, width: w, height: h, bitrate, framerate: fps, hardwareAcceleration: hwAccel, latencyMode: 'realtime' });
+
+          if (mixed && aCodec) {
+            const aenc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: (e) => { encError = e; } });
+            aenc.configure({ codec: aCodec, sampleRate: sr, numberOfChannels: 2, bitrate: 192000 });
+            const L = mixed.getChannelData(0), R = mixed.getChannelData(mixed.numberOfChannels > 1 ? 1 : 0);
+            const step = 4800;
+            for (let i = 0; i < L.length; i += step) {
+              const n = Math.min(step, L.length - i);
+              const data = new Float32Array(n * 2);
+              data.set(L.subarray(i, i + n), 0);
+              data.set(R.subarray(i, i + n), n);
+              const ad = new AudioData({ format: 'f32-planar', sampleRate: sr, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round((i / sr) * 1e6), data });
+              aenc.encode(ad);
+              ad.close();
             }
-            this.vId = vc.id;
+            await aenc.flush();
+            aenc.close();
           }
-        } else if (m && m.kind === 'image') {
-          const im = this.getImage(m.url);
-          if (!im.complete) await im.decode().catch(() => {});
-        }
-        for (const o of state.project.overlays || []) {
-          if (o.kind !== 'image' || t < o.start || t >= o.end) continue;
-          const om = state.media[o.mediaId];
-          if (om) { const im = this.getImage(om.url); if (!im.complete) await im.decode().catch(() => {}); }
-        }
-        this.drawTo(ctx, w, h, false);
-        const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps) });
-        venc.encode(frame, { keyFrame: i % (fps * 2) === 0 });
-        frame.close();
-        // backpressure from the encoder itself (no timer clamping), yield to the UI ~12x a second
-        while (venc.encodeQueueSize > 14) await new Promise((r) => { venc.addEventListener('dequeue', r, { once: true }); setTimeout(r, 40); });
-        const now = performance.now();
-        if (now - lastYield > 80) {
-          onProgress && onProgress(i / total, 'Rendering frames…');
-          await yieldNow();
-          lastYield = performance.now();
+
+          for (let i = 0; i < total; i++) {
+            if (signal && signal.aborted) break;
+            if (encError) throw encError;
+            if (writeErr) throw writeErr;
+            const t = Math.min(i / fps, dur - 0.0005);
+            this.time = t;
+            const vc = activeClip('video', t);
+            const m = vc && state.media[vc.mediaId];
+            this.xSrc = null;
+            if (m && m.kind === 'video') {
+              let fv = fast.get(m.id);
+              if (fv === undefined) { fv = await FastVideo.create(m.blob); fast.set(m.id, fv); }
+              const target = vc.inPoint + (t - vc.start);
+              let fr = null;
+              if (fv) { try { fr = await fv.frameAt(target); } catch (e) { console.warn('fast decode failed, using slow path:', e); fv.close(); fv = null; fast.set(m.id, null); } }
+              if (fv && fr) {
+                this.xSrc = { id: vc.id, img: fv.drawable(fr), w: fv.width, h: fv.height };
+              } else {
+                // slow path: seek a <video> element for every frame
+                const el = this.video;
+                if (el.dataset.src !== m.url) { el.dataset.src = m.url; el.src = m.url; await once(el, 'loadeddata'); }
+                if (Math.abs(el.currentTime - target) > 0.0005 || el.readyState < 2) {
+                  const p = once(el, 'seeked');
+                  el.currentTime = target;
+                  await p;
+                }
+                this.vId = vc.id;
+              }
+            } else if (m && m.kind === 'image') {
+              const im = this.getImage(m.url);
+              if (!im.complete) await im.decode().catch(() => {});
+            }
+            for (const o of state.project.overlays || []) {
+              if (o.kind !== 'image' || t < o.start || t >= o.end) continue;
+              const om = state.media[o.mediaId];
+              if (om) { const im = this.getImage(om.url); if (!im.complete) await im.decode().catch(() => {}); }
+            }
+            this.drawTo(ctx, w, h, false);
+            const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps) });
+            venc.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+            frame.close();
+            // backpressure from the encoder itself (no timer clamping), yield to the UI ~12x a second
+            while (venc.encodeQueueSize > 14) await new Promise((r) => { venc.addEventListener('dequeue', r, { once: true }); setTimeout(r, 40); });
+            const now = performance.now();
+            if (now - lastYield > 80) {
+              onProgress && onProgress(i / total, 'Rendering frames…');
+              await yieldNow();
+              lastYield = performance.now();
+            }
+          }
+          if (signal && signal.aborted) { venc.close(); if (writable) await writable.abort().catch(() => {}); return null; }
+          await venc.flush();
+          venc.close();
+          if (encError) throw encError;
+          muxer.finalize();
+          if (writable) { await writeChain; if (writeErr) throw writeErr; await writable.close(); }
+          onProgress && onProgress(1, 'Done');
+          if (fileHandle) return { blob: await fileHandle.getFile(), ext: 'mp4', w, h, saved: fileHandle.name };
+          return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), ext: 'mp4', w, h };
+        } catch (e) {
+          try { venc.close(); } catch (e2) { /* already closed/errored */ }
+          if (writable) await writable.abort().catch(() => {});
+          if (hwAccel === 'prefer-hardware') {
+            console.warn('Hardware-accelerated export failed, retrying with the software encoder:', e);
+            onProgress && onProgress(0, 'The hardware encoder had a problem — retrying without it…');
+            continue;
+          }
+          throw e;
         }
       }
-      if (signal && signal.aborted) { venc.close(); if (writable) await writable.abort().catch(() => {}); return null; }
-      await venc.flush();
-      venc.close();
-      if (encError) throw encError;
-      muxer.finalize();
-      if (writable) { await writeChain; if (writeErr) throw writeErr; await writable.close(); }
-    } catch (e) {
-      if (writable) await writable.abort().catch(() => {});
-      throw e;
     } finally {
       this.offline = false;
       this.vId = null;
@@ -498,9 +513,6 @@ class Engine {
       for (const fv of fast.values()) if (fv) fv.close();
       this.seek(0);
     }
-    onProgress && onProgress(1, 'Done');
-    if (fileHandle) return { blob: await fileHandle.getFile(), ext: 'mp4', w, h, saved: fileHandle.name };
-    return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), ext: 'mp4', w, h };
   }
 
   // Fallback for browsers without WebCodecs: records the timeline in real time.
