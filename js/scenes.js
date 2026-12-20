@@ -255,6 +255,9 @@ async function inPool(items, size, fn) {
   await Promise.all(Array.from({ length: size }, async () => { while (k < items.length) { const i = k++; await fn(items[i], i); } }));
 }
 
+// scene-media modes that never download anything (already fast); Fast mode has nothing to skip for these
+const OFFLINE_MODES = new Set(['cinematic', 'stock-video', 'ai-image', 'library']);
+
 export async function autoBuild() {
   const S = state.scenes;
   if (S.busy) return;
@@ -262,18 +265,21 @@ export async function autoBuild() {
   const voice = p.clips.filter((c) => c.track === 'audio');
   if (!voice.length) { toast('Add your voice or music in the Audio tab first. The scenes are built to match it.', 5000); return; }
   const D = voice.reduce((a, c) => Math.max(a, c.start + c.duration), 0);
-  if (/footage$/.test(S.media) && !hasStockKey()) {
+  // Fast mode: skip real footage/photo/Wikimedia/Google-AI downloads entirely and draw every scene instead.
+  const fast = S.fast && !OFFLINE_MODES.has(S.media);
+  const effMedia = fast ? 'stock-video' : S.media;
+  if (/footage$/.test(effMedia) && !hasStockKey()) {
     setScene({ status: 'Real footage needs a free Pexels (or Pixabay) key. Add it once and every build uses real videos.' });
     openStockKeyDialog();
     return;
   }
-  const isNews = /^news/.test(S.media);
-  const newsShort = S.media === 'news-short';
+  const isNews = /^news/.test(effMedia);
+  const newsShort = effMedia === 'news-short';
 
   setScene({ busy: true, status: 'Listening to the speech…', plan: [] });
   try {
-    if (S.media === 'cinematic') { await buildCinematicScenes(); return; }
-    if (S.media === 'google-ai' && !isGoogleConnected()) {
+    if (effMedia === 'cinematic') { await buildCinematicScenes(); return; }
+    if (effMedia === 'google-ai' && !isGoogleConnected()) {
       setScene({ status: 'Connect your Google account first to use Google AI image generation.' });
       const { openGoogleAiDialog } = await import('./stock.js');
       openGoogleAiDialog();
@@ -295,7 +301,7 @@ export async function autoBuild() {
     setScene({ plan, status: `Planned ${plan.length} scenes. Designing them…` });
 
     // 3. a look for every scene
-    const mode = S.media;
+    const mode = effMedia;
     const library = mode === 'library';
     const photos = /^(stock|nature)-image$/.test(mode);
     const footage = /footage$/.test(mode);
@@ -466,6 +472,7 @@ export async function autoBuild() {
     } else if (mode === 'google-ai') {
       note = real === plan.length ? ` (${real} AI-generated images)` : netFail ? ` (${real} AI images, ${netFail} failed)` : ` (${real} AI images)`;
     } else if (photos) note = netFail && !real ? (photoServiceBlocked() ? ' (the free photo service is busy or offline right now, so animated scenes were used — try again in a few minutes)' : ' (no matching photos, so animated scenes were used)') : netFail ? ` (${real} real photos, ${netFail} generated because no photo matched)` : ` (${real} real photos)`;
+    if (fast) note = ' (fast mode: generated scenes only)';
     setScene({ busy: false, status: `Done: ${clips.length} scenes built from the speech${note}.` });
     toast(`Built ${clips.length} scenes in sync with the speech.`, 4000);
   } catch (e) {

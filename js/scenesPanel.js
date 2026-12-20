@@ -45,6 +45,10 @@ export function scenesPanel() {
   const flDD = dropdown({ items: SCENE_FILTERS, value: S.filter, onChange: (v) => { S.filter = v; } });
   const moDD = dropdown({ items: SCENE_MOTIONS, value: S.motion, searchable: false, onChange: (v) => { S.motion = v; } });
 
+  const fastToggle = h('input', { type: 'checkbox', checked: S.fast, onchange: (e) => { S.fast = e.target.checked; } });
+  const fastRow = h('label', { class: 'chk', title: 'Skips real footage/photo downloads and uses only drawn, generated scenes — much quicker for long audio, since it never waits on the network.' },
+    fastToggle, h('span', {}, '⚡ Fast mode — generated scenes only (skip real footage/photo downloads)'));
+
   btnEl = h('button', { class: 'btn primary big', onclick: autoBuild }, icon('sparkle', 16), 'Auto-build everything');
   statusEl = h('div', { class: 'status' });
   planEl = h('div', { class: 'plan' });
@@ -61,6 +65,7 @@ export function scenesPanel() {
     field('Scene filter', flDD),
     field('Scene motion', moDD),
     field('Motion amount', slider({ min: 0, max: 0.4, step: 0.01, value: S.amount, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { S.amount = v; } })),
+    fastRow,
     btnEl, statusEl,
     h('button', { class: 'btn sm', style: { marginTop: '8px' }, onclick: () => openStockKeyDialog(() => updateKeyBtn()) }, keyBtnLabel()),
     h('button', { class: 'btn sm', style: { marginTop: '4px' }, onclick: () => openGoogleAiDialog(() => updateKeyBtn()) }, aiBtnLabel()),
