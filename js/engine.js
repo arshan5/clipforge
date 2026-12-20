@@ -35,6 +35,78 @@ export function canvasSize(ratio, shortEdge) {
   return rw >= rh ? { w: even((shortEdge * rw) / rh), h: shortEdge } : { w: shortEdge, h: even((shortEdge * rh) / rw) };
 }
 
+// Firefox's H.264 VideoEncoder can hand back chunks in the Annex B bytestream (start-code-delimited NALs)
+// with no decoderConfig/description at all, instead of the AVCC (length-prefixed) format + out-of-band SPS/PPS
+// that mp4-muxer needs - that mismatch is what crashes export with "decoderConfig is null". Fixed by reading the
+// SPS/PPS Firefox still embeds in-stream and converting each chunk to AVCC ourselves.
+export function splitAnnexB(bytes) {
+  const starts = [];
+  for (let i = 0; i + 2 < bytes.length; i++) {
+    if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) starts.push({ at: i, len: 3 });
+    else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && i + 3 < bytes.length && bytes[i + 3] === 1) { starts.push({ at: i, len: 4 }); i += 3; }
+  }
+  if (!starts.length) return null;
+  const nals = [];
+  for (let i = 0; i < starts.length; i++) {
+    const begin = starts[i].at + starts[i].len;
+    const end = i + 1 < starts.length ? starts[i + 1].at : bytes.length;
+    if (end > begin) nals.push(bytes.subarray(begin, end));
+  }
+  return nals;
+}
+
+export function toLengthPrefixed(nals) {
+  let total = 0;
+  for (const n of nals) total += 4 + n.length;
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  let o = 0;
+  for (const n of nals) { view.setUint32(o, n.length, false); out.set(n, o + 4); o += 4 + n.length; }
+  return out;
+}
+
+// Builds a minimal AVCDecoderConfigurationRecord (the "avcC" box payload) from one SPS and one PPS NAL.
+export function buildAvcDescription(sps, pps) {
+  if (!sps || sps.length < 4 || !pps) return null;
+  const out = new Uint8Array(6 + 2 + sps.length + 1 + 2 + pps.length);
+  out[0] = 1; out[1] = sps[1]; out[2] = sps[2]; out[3] = sps[3]; out[4] = 0xff; out[5] = 0xe0 | 1;
+  const view = new DataView(out.buffer);
+  let o = 6;
+  view.setUint16(o, sps.length, false); o += 2; out.set(sps, o); o += sps.length;
+  out[o] = 1; o += 1;
+  view.setUint16(o, pps.length, false); o += 2; out.set(pps, o); o += pps.length;
+  return out;
+}
+
+const DEFAULT_COLOR_SPACE = { primaries: 'bt709', transfer: 'iec61966-2-1', matrix: 'bt709', fullRange: false };
+
+// If a chunk already has a proper decoderConfig.description, returns it unchanged. Otherwise, if it looks like
+// an Annex B bytestream, rewrites it to AVCC and (on a keyframe) builds the description from the in-band SPS/PPS.
+export function fixAvcChunk(chunk, meta, w, h) {
+  if (meta && meta.decoderConfig && meta.decoderConfig.description) return { chunk, meta };
+  const raw = new Uint8Array(chunk.byteLength);
+  chunk.copyTo(raw);
+  const isAnnexB = raw.length > 3 && raw[0] === 0 && raw[1] === 0 && (raw[2] === 1 || (raw[2] === 0 && raw[3] === 1));
+  if (!isAnnexB) return { chunk, meta };
+  const nals = splitAnnexB(raw) || [];
+  let description = null;
+  if (chunk.type === 'key') {
+    let sps = null, pps = null;
+    for (const nal of nals) {
+      const type = nal[0] & 0x1f;
+      if (type === 7 && !sps) sps = nal;
+      else if (type === 8 && !pps) pps = nal;
+    }
+    description = buildAvcDescription(sps, pps);
+  }
+  const data = toLengthPrefixed(nals);
+  const fixedChunk = new EncodedVideoChunk({ type: chunk.type, timestamp: chunk.timestamp, duration: chunk.duration ?? undefined, data });
+  const fixedMeta = description
+    ? { decoderConfig: { codec: 'avc1', codedWidth: w, codedHeight: h, description, colorSpace: DEFAULT_COLOR_SPACE } }
+    : undefined;
+  return { chunk: fixedChunk, meta: fixedMeta };
+}
+
 function drawCover(ctx, src, sw, sh, w, h, fit) {
   const s = fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh);
   const dw = sw * s, dh = sh * s;
@@ -418,18 +490,19 @@ class Engine {
         let encError = null, firstChunk = true;
         const venc = new VideoEncoder({
           output: (c, m) => {
+            const { chunk, meta } = fixAvcChunk(c, m, w, h);
             // only the very first chunk is required to carry decoderConfig/description; later keyframes
-            // legitimately omit it since it hasn't changed. Some encoders hand back no usable decoderConfig even
-            // on that first chunk despite accepting avc:{format:'avc'} — catching that here (instead of letting
-            // the muxer crash on it) is what makes the retry below reliable.
+            // legitimately omit it since it hasn't changed. If it's still missing here even after trying to
+            // repair it (e.g. no in-band SPS/PPS to recover), that's a real encoder failure — catching it here
+            // (instead of letting the muxer crash on it) is what makes the retry below reliable.
             if (firstChunk) {
               firstChunk = false;
-              if (!(m && m.decoderConfig && m.decoderConfig.description)) {
+              if (!(meta && meta.decoderConfig && meta.decoderConfig.description)) {
                 if (!encError) encError = new Error('This encoder did not provide valid codec info for the video file.');
                 return;
               }
             }
-            muxer.addVideoChunk(c, m);
+            muxer.addVideoChunk(chunk, meta);
           },
           error: (e) => { encError = e; },
         });
