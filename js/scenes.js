@@ -372,14 +372,14 @@ export async function autoBuild() {
       });
       // Wikimedia fallback: scenes without stock footage get a Wikimedia image instead of a generated scene
       const wikiUsed = new Set();
-      for (let i = 0; i < plan.length; i++) {
-        if (vgot[i]) continue;
+      const missing = plan.map((sc, i) => (vgot[i] ? -1 : i)).filter((i) => i >= 0);
+      await inPool(missing, 3, async (i) => {
         try {
           const qs = newsQueries(plan[i].text, plan[i].keywords);
           const ph = await findWikiImage(qs, wikiUsed);
           if (ph) { const m = await importFile(ph.file); m.credit = ph.credit; got[i] = m; }
         } catch (e) { /* wiki fallback failed, will use generated scene */ }
-      }
+      });
       if (!vgot.some(Boolean) && !got.some(Boolean)) {
         setScene({ busy: false, status: 'Error: ' + (lastErr || 'no footage could be found. Check your internet connection and the key in Settings.') });
         return;

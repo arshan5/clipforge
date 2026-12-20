@@ -26,11 +26,27 @@ let scroll, inner, gutter, playhead, magnetBtn, zoomInput;
 const zoomToSlider = (z) => (Math.log(z / MIN_ZOOM) / Math.log(MAX_ZOOM / MIN_ZOOM)) * 100;
 const sliderToZoom = (v) => MIN_ZOOM * Math.pow(MAX_ZOOM / MIN_ZOOM, v / 100);
 
+// Greedy interval-row packing (like CapCut's overlay track): items that overlap in time are given
+// different rows, so a long background sticker and a short 3-second one never visually collide.
+function assignRows(items) {
+  const rowEnds = [];
+  const map = new Map();
+  for (const it of [...items].sort((a, b) => a.start - b.start)) {
+    let row = rowEnds.findIndex((end) => end <= it.start + 1e-6);
+    if (row === -1) { row = rowEnds.length; rowEnds.push(-Infinity); }
+    rowEnds[row] = it.end;
+    map.set(it.id, row);
+  }
+  return { rows: map, rowCount: Math.max(1, rowEnds.length) };
+}
+
 function lanes() {
   const list = [];
   const ov = state.project.overlays || [];
-  if (ov.some((c) => c.kind === 'effect')) list.push(LANE_DEFS.fx);
-  if (ov.some((c) => c.kind !== 'effect')) list.push(LANE_DEFS.overlay);
+  const fxItems = ov.filter((c) => c.kind === 'effect');
+  const ovItems = ov.filter((c) => c.kind !== 'effect');
+  if (fxItems.length) { const { rows, rowCount } = assignRows(fxItems); list.push({ ...LANE_DEFS.fx, h: rowCount * LANE_DEFS.fx.h, rows, rowCount, rowH: LANE_DEFS.fx.h }); }
+  if (ovItems.length) { const { rows, rowCount } = assignRows(ovItems); list.push({ ...LANE_DEFS.overlay, h: rowCount * LANE_DEFS.overlay.h, rows, rowCount, rowH: LANE_DEFS.overlay.h }); }
   if (state.project.captions.some((c) => c.kind === 'caption')) list.push(LANE_DEFS.caption);
   if (state.project.captions.some((c) => c.kind === 'text')) list.push(LANE_DEFS.text);
   list.push(LANE_DEFS.video, LANE_DEFS.audio);
@@ -249,6 +265,12 @@ function clipEl(item, lane, type) {
   if (type === 'overlay') {
     label = item.kind === 'image' ? ((state.media[item.mediaId] || {}).name || 'Picture') : item.kind === 'sticker' ? item.sticker : item.kind === 'emoji' ? item.emoji + ' emoji' : item.kind === 'reactive' ? 'Audio reactive · ' + item.shape : (EFFECT_BY_ID[item.effect] || {}).name || 'Effect';
     if (item.kind === 'image') { const m = state.media[item.mediaId]; if (m && m.thumb) attrs.style.backgroundImage = `url(${m.thumb})`; }
+    if (lane.rows) {
+      const row = lane.rows.get(item.id) || 0;
+      attrs.style.top = row * lane.rowH + 5 + 'px';
+      attrs.style.bottom = 'auto';
+      attrs.style.height = lane.rowH - 10 + 'px';
+    }
   } else if (isCap) label = item.text;
   else {
     const m = state.media[item.mediaId];

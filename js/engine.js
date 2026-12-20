@@ -375,11 +375,15 @@ class Engine {
     const { w, h } = canvasSize(state.project.ratio, shortEdge);
     const sr = 48000;
 
-    // pick codecs this browser can actually encode
-    let vCodec = null;
-    for (const c of ['avc1.640032', 'avc1.64002a', 'avc1.4d0032', 'avc1.42001f']) {
-      const s = await VideoEncoder.isConfigSupported({ codec: c, width: w, height: h, bitrate: 8e6, framerate: fps });
-      if (s.supported) { vCodec = c; break; }
+    // pick codecs this browser can actually encode, preferring the GPU encoder (far faster than software x264,
+    // especially for long videos); fall back to no hardware preference if this computer/browser has none.
+    let vCodec = null, hwAccel = 'prefer-hardware';
+    for (const accel of ['prefer-hardware', 'no-preference']) {
+      for (const c of ['avc1.640032', 'avc1.64002a', 'avc1.4d0032', 'avc1.42001f']) {
+        const s = await VideoEncoder.isConfigSupported({ codec: c, width: w, height: h, bitrate: 8e6, framerate: fps, hardwareAcceleration: accel });
+        if (s.supported) { vCodec = c; hwAccel = accel; break; }
+      }
+      if (vCodec) break;
     }
     if (!vCodec) { if (writable) await writable.abort().catch(() => {}); return this.exportRealtime({ shortEdge, fps, mbps, onProgress, signal }); }
     let aCodec = null, aMux = 'aac';
@@ -397,7 +401,7 @@ class Engine {
     });
     let encError = null;
     const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: (e) => { encError = e; } });
-    venc.configure({ codec: vCodec, width: w, height: h, bitrate, framerate: fps });
+    venc.configure({ codec: vCodec, width: w, height: h, bitrate, framerate: fps, hardwareAcceleration: hwAccel, latencyMode: 'realtime' });
 
     if (mixed && aCodec) {
       const aenc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: (e) => { encError = e; } });

@@ -22,6 +22,21 @@ function animCard(card, canvas, paint, stillT) {
   const ctx = canvas.getContext('2d');
   const still = () => { ctx.clearRect(0, 0, w, hh); paint(ctx, w, hh, stillT); };
   still();
+  // play the full animation once on its own, shortly after it appears, so it's obvious at a glance that
+  // these move — without that, a sticker only ever animates once someone happens to hover over it.
+  setTimeout(() => {
+    if (!canvas.isConnected) return;
+    const t0 = performance.now();
+    const loop = () => {
+      if (!canvas.isConnected) return;
+      const el = (performance.now() - t0) / 1000;
+      if (el > 3.2) { still(); return; }
+      ctx.clearRect(0, 0, w, hh);
+      paint(ctx, w, hh, el);
+      requestAnimationFrame(loop);
+    };
+    loop();
+  }, 250 + Math.random() * 400);
   card.addEventListener('mouseenter', () => {
     stopToolHover();
     const t0 = performance.now();
@@ -106,7 +121,9 @@ export function stickersPanel() {
     const cv = thumbCanvas();
     const card = h('button', { class: 'scard' + (s.ar > 2 ? ' wide' : ''), title: s.name, onclick: () => addSticker(s) },
       h('div', { class: 'sthumb' }, cv), h('div', { class: 'snm' }, s.name));
-    animCard(card, cv, (ctx, w, hh, t) => drawSticker(ctx, s.id, t, w, hh), 0.4 + (s.id === 'subscribe' ? 1.0 : 0));
+    // land the still thumbnail on each sticker's most finished-looking frame (e.g. subscribe's checkmark + bell), not a random mid-click moment
+    const stillT = { subscribe: 3.3, follow: 3.0, subbell: 5.6 }[s.id] ?? 0.4;
+    animCard(card, cv, (ctx, w, hh, t) => drawSticker(ctx, s.id, t, w, hh), stillT);
     makeDraggable(card, { kind: 'sticker', sticker: s.id, size: s.ar > 2 ? 0.34 : 0.2 });
     return card;
   });
