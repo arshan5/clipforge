@@ -42,7 +42,7 @@ export const state = {
   magnet: true,
   grid: false,
   theme: 'light',
-  scenes: { media: 'footage', count: 0, transitions: 'dissolve', filter: 'none', motion: 'random', amount: 0.18, captions: true, fast: false, busy: false, status: '', plan: [] },
+  scenes: { media: 'footage', count: 0, transitions: 'dissolve', filter: 'none', motion: 'random', amount: 0.18, captions: true, fast: false, cloudKeywords: true, busy: false, status: '', plan: [] },
   cin: {
     mode: 'explainer', style: 'whiteboard', look: 'designed', footage: 'graphics', captions: 'none', explain: 'sentence',
     retranscribe: false, replace: true, busy: false, status: '', plan: [], custom: null,

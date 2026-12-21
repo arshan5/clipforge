@@ -323,7 +323,7 @@ export async function autoBuild() {
     const N = S.count > 0 ? Math.min(60, S.count) : auto;
     const plan = planScenes(caps, D, N);
     setScene({ plan, status: `Planned ${plan.length} scenes. Designing them…` });
-    if (!fast) await enhanceKeywordsCloud(plan);
+    if (!fast && S.cloudKeywords) await enhanceKeywordsCloud(plan);
 
     // 3. a look for every scene
     const mode = effMedia;

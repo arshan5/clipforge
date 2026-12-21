@@ -49,6 +49,10 @@ export function scenesPanel() {
   const fastRow = h('label', { class: 'chk', title: 'Skips real footage/photo downloads and uses only drawn, generated scenes — much quicker for long audio, since it never waits on the network.' },
     fastToggle, h('span', {}, '⚡ Fast mode — generated scenes only (skip real footage/photo downloads)'));
 
+  const cloudKwToggle = h('input', { type: 'checkbox', checked: S.cloudKeywords, onchange: (e) => { S.cloudKeywords = e.target.checked; } });
+  const cloudKwRow = h('label', { class: 'chk', title: 'Asks a free cloud service for stock-footage keywords that stay visually consistent across every scene, instead of each scene being matched independently. Falls back to the local keywords if it\u2019s unreachable.' },
+    cloudKwToggle, h('span', {}, '☁️ Cloud keywords — consistent visuals across scenes (needs internet)'));
+
   btnEl = h('button', { class: 'btn primary big', onclick: autoBuild }, icon('sparkle', 16), 'Auto-build everything');
   statusEl = h('div', { class: 'status' });
   planEl = h('div', { class: 'plan' });
@@ -66,6 +70,7 @@ export function scenesPanel() {
     field('Scene motion', moDD),
     field('Motion amount', slider({ min: 0, max: 0.4, step: 0.01, value: S.amount, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { S.amount = v; } })),
     fastRow,
+    cloudKwRow,
     btnEl, statusEl,
     h('button', { class: 'btn sm', style: { marginTop: '8px' }, onclick: () => openStockKeyDialog(() => updateKeyBtn()) }, keyBtnLabel()),
     h('button', { class: 'btn sm', style: { marginTop: '4px' }, onclick: () => openGoogleAiDialog(() => updateKeyBtn()) }, aiBtnLabel()),
