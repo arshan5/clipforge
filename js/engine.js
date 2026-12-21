@@ -82,12 +82,20 @@ const DEFAULT_COLOR_SPACE = { primaries: 'bt709', transfer: 'iec61966-2-1', matr
 
 // If a chunk already has a proper decoderConfig.description, returns it unchanged. Otherwise, if it looks like
 // an Annex B bytestream, rewrites it to AVCC and (on a keyframe) builds the description from the in-band SPS/PPS.
-export function fixAvcChunk(chunk, meta, w, h) {
-  if (meta && meta.decoderConfig && meta.decoderConfig.description) return { chunk, meta };
+// fallbackDurationUs (microseconds) is used when the encoder itself didn't supply a duration - mp4-muxer
+// requires a real, non-negative number here and some encoders (seen on Firefox) leave it null.
+export function fixAvcChunk(chunk, meta, w, h, fallbackDurationUs) {
+  if (meta && meta.decoderConfig && meta.decoderConfig.description && typeof chunk.duration === 'number' && chunk.duration >= 0) return { chunk, meta };
   const raw = new Uint8Array(chunk.byteLength);
   chunk.copyTo(raw);
   const isAnnexB = raw.length > 3 && raw[0] === 0 && raw[1] === 0 && (raw[2] === 1 || (raw[2] === 0 && raw[3] === 1));
-  if (!isAnnexB) return { chunk, meta };
+  const duration = (typeof chunk.duration === 'number' && chunk.duration >= 0) ? chunk.duration : fallbackDurationUs;
+  if (!isAnnexB) {
+    if (duration === chunk.duration) return { chunk, meta };
+    const copy = new Uint8Array(chunk.byteLength);
+    chunk.copyTo(copy);
+    return { chunk: new EncodedVideoChunk({ type: chunk.type, timestamp: chunk.timestamp, duration, data: copy }), meta };
+  }
   const nals = splitAnnexB(raw) || [];
   let description = null;
   if (chunk.type === 'key') {
@@ -100,10 +108,10 @@ export function fixAvcChunk(chunk, meta, w, h) {
     description = buildAvcDescription(sps, pps);
   }
   const data = toLengthPrefixed(nals);
-  const fixedChunk = new EncodedVideoChunk({ type: chunk.type, timestamp: chunk.timestamp, duration: chunk.duration ?? undefined, data });
+  const fixedChunk = new EncodedVideoChunk({ type: chunk.type, timestamp: chunk.timestamp, duration, data });
   const fixedMeta = description
     ? { decoderConfig: { codec: 'avc1', codedWidth: w, codedHeight: h, description, colorSpace: DEFAULT_COLOR_SPACE } }
-    : undefined;
+    : meta;
   return { chunk: fixedChunk, meta: fixedMeta };
 }
 
@@ -490,7 +498,7 @@ class Engine {
         let encError = null, firstChunk = true;
         const venc = new VideoEncoder({
           output: (c, m) => {
-            const { chunk, meta } = fixAvcChunk(c, m, w, h);
+            const { chunk, meta } = fixAvcChunk(c, m, w, h, Math.round(1e6 / fps));
             // only the very first chunk is required to carry decoderConfig/description; later keyframes
             // legitimately omit it since it hasn't changed. If it's still missing here even after trying to
             // repair it (e.g. no in-band SPS/PPS to recover), that's a real encoder failure — catching it here
