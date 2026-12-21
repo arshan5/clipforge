@@ -49,7 +49,7 @@ export const state = {
   },
   cap: {
     language: 'auto', model: 'Xenova/whisper-base', wordsPerLine: 4,
-    gpu: false, auto: true, busy: false, status: '', progress: 0,
+    gpu: false, auto: true, cloud: false, busy: false, status: '', progress: 0,
   },
 };
 

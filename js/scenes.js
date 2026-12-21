@@ -30,6 +30,30 @@ function setScene(patch) {
   emit('scene-status');
 }
 
+const WORKER = 'https://clipforge-proxy.clipforge-arshan5-6426.workers.dev';
+
+// Optional quality boost: ask a shared, free backend for stock-footage keywords that stay visually consistent
+// across the whole video (same kind of locations/lighting/mood), instead of each scene's keywords being picked
+// independently by keywordsOf(). Silently keeps the local keywords if the service is unreachable or slow - this
+// never blocks or fails the build.
+async function enhanceKeywordsCloud(plan) {
+  try {
+    const res = await fetch(`${WORKER}/keywords`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ transcript: plan.map((s) => s.text).join(' ').slice(0, 6000), scenes: plan.map((s) => ({ text: s.text })) }),
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.scenes) return;
+    plan.forEach((sc, i) => {
+      const kw = data.scenes[i] && data.scenes[i].keywords;
+      if (kw && kw.length) sc.keywords = kw;
+    });
+  } catch (e) { /* offline, or the service is down - keep the local keywords */ }
+}
+
 export function keywordsOf(text, n = 3) {
   const freq = new Map();
   for (const w of String(text).toLowerCase().replace(/[^\p{L}\p{N}'\s-]/gu, ' ').split(/\s+/)) {
@@ -299,6 +323,7 @@ export async function autoBuild() {
     const N = S.count > 0 ? Math.min(60, S.count) : auto;
     const plan = planScenes(caps, D, N);
     setScene({ plan, status: `Planned ${plan.length} scenes. Designing them…` });
+    if (!fast) await enhanceKeywordsCloud(plan);
 
     // 3. a look for every scene
     const mode = effMedia;

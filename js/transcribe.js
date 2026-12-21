@@ -5,6 +5,25 @@ import { uid } from './util.js';
 let worker = null;
 let seq = 0;
 const decoded = new Map(); // mediaId -> Float32Array (16 kHz mono)
+const WORKER = 'https://clipforge-proxy.clipforge-arshan5-6426.workers.dev';
+
+// Cloud transcription (AssemblyAI, proxied so no one needs their own key): faster than the in-browser model
+// below and often more accurate, but needs internet and sends the audio off-device. Opt-in; offline stays default.
+async function transcribeCloud(media, language) {
+  const startRes = await fetch(`${WORKER}/transcribe?lang=${encodeURIComponent(language || 'auto')}`, { method: 'POST', body: media.blob });
+  if (!startRes.ok) throw new Error('Could not reach cloud transcription. Try again, or turn off "Cloud transcription" below.');
+  const started = await startRes.json();
+  if (started.error) throw new Error(started.error);
+  for (let i = 0; i < 180; i++) {
+    const pollRes = await fetch(`${WORKER}/transcribe?id=${encodeURIComponent(started.id)}`);
+    const job = await pollRes.json();
+    if (job.status === 'completed') return job.words || [];
+    if (job.status === 'error') throw new Error(job.error || 'Cloud transcription failed.');
+    setCap({ status: 'Transcribing in the cloud…', progress: -1 });
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  throw new Error('Cloud transcription timed out.');
+}
 
 function setCap(patch) {
   Object.assign(state.cap, patch);
@@ -116,6 +135,15 @@ export async function generateCaptions() {
     for (let i = 0; i < sources.length; i++) {
       const clip = sources[i];
       const media = state.media[clip.mediaId];
+      if (state.cap.cloud) {
+        setCap({ status: `Uploading audio ${i + 1}/${sources.length} to the cloud…`, progress: -1 });
+        const words = await transcribeCloud(media, state.cap.language);
+        const chunks = words
+          .filter((w) => w.start >= clip.inPoint && w.start < clip.inPoint + clip.duration)
+          .map((w) => ({ text: w.text, timestamp: [w.start - clip.inPoint, w.end - clip.inPoint] }));
+        all.push(...groupWords(chunks, clip.start, state.cap.wordsPerLine));
+        continue;
+      }
       setCap({ status: `Reading audio ${i + 1}/${sources.length}…`, progress: -1 });
       const full = await decodeTo16k(media);
       const a = Math.floor(clip.inPoint * 16000);

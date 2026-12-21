@@ -336,11 +336,15 @@ function captionsPanel() {
       field('Template', tplDD),
       genBtn, barEl, statusEl,
       h('div', { class: 'infobox' },
-        'Listens to the speech with Whisper AI inside your browser and times every word, so the highlight follows the voice. English, Spanish, German and 30+ other languages. ',
-        'The first run downloads the model once, then it works from cache. Your audio never leaves this computer.'),
+        c.cloud
+          ? 'Sends the audio to a free cloud transcription service for faster, word-synced captions in any language. Nothing is stored there once the captions come back.'
+          : 'Listens to the speech with Whisper AI inside your browser and times every word, so the highlight follows the voice. English, Spanish, German and 30+ other languages. ' +
+            'The first run downloads the model once, then it works from cache. Your audio never leaves this computer.'),
       h('details', { class: 'more' },
         h('summary', {}, 'More options'),
-        field('Accuracy', selectCtl([
+        h('div', { class: 'stack' },
+          toggle('Cloud transcription (faster, needs internet)', c.cloud, (v) => { c.cloud = v; emit('tab'); })),
+        c.cloud ? null : field('Accuracy', selectCtl([
           ['Xenova/whisper-tiny', 'Fast · 40 MB'],
           ['Xenova/whisper-base', 'Balanced · 80 MB'],
           ['Xenova/whisper-small', 'Accurate · 250 MB'],
@@ -348,7 +352,7 @@ function captionsPanel() {
         field('Words / line', slider({ min: 1, max: 8, value: c.wordsPerLine, onInput: (v) => { c.wordsPerLine = v; } })),
         h('div', { class: 'stack', style: { marginTop: '4px' } },
           toggle('Create captions after upload', c.auto, (v) => { c.auto = v; }),
-          toggle('Use GPU when available', c.gpu, (v) => { c.gpu = v; })))),
+          c.cloud ? null : toggle('Use GPU when available', c.gpu, (v) => { c.gpu = v; })))),
     pillsEl, tplTitleEl, tplGridEl,
     h('div', { class: 'sub-head' }, h('b', {}, 'Subtitles file'), h('span', {}, 'SRT')),
     h('button', { class: 'import', onclick: () => pickFiles('.srt,.vtt,text/plain', importSrt) }, icon('upload', 15), 'Import .srt file'),
